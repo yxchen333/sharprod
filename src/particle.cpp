@@ -89,3 +89,76 @@ double SharpRodParticle::get_area() const
 }
 
 double SharpRodParticle::get_bounding_radius() const { return length_ / 2.0; }
+
+SelectableParticle::SelectableParticle(const vec& center, double theta,
+    double length, double width, ParticleShape shape)
+{
+    if (shape == ParticleShape::EP)
+        geometry_.emplace<EllipseParticle>(center, theta, length, width);
+    else
+        geometry_.emplace<SharpRodParticle>(center, theta, length, width);
+}
+
+void SelectableParticle::translate(const vec& new_center)
+{
+    std::visit([&](auto& particle) { particle.translate(new_center); }, geometry_);
+}
+
+void SelectableParticle::rotate(double new_theta)
+{
+    std::visit([&](auto& particle) { particle.rotate(new_theta); }, geometry_);
+}
+
+void SelectableParticle::scale_size(double factor)
+{
+    std::visit([&](auto& particle) { particle.scale_size(factor); }, geometry_);
+}
+
+const vec& SelectableParticle::get_center() const
+{
+    return std::visit(
+        [](const auto& particle) -> const vec& { return particle.get_center(); },
+        geometry_);
+}
+
+double SelectableParticle::get_theta() const
+{
+    return std::visit(
+        [](const auto& particle) { return particle.get_theta(); }, geometry_);
+}
+
+double SelectableParticle::get_length() const
+{
+    return std::visit(
+        [](const auto& particle) { return particle.get_length(); }, geometry_);
+}
+
+double SelectableParticle::get_width() const
+{
+    return std::visit(
+        [](const auto& particle) { return particle.get_width(); }, geometry_);
+}
+
+double SelectableParticle::get_area() const
+{
+    return std::visit(
+        [](const auto& particle) { return particle.get_area(); }, geometry_);
+}
+
+double SelectableParticle::get_bounding_radius() const
+{
+    return std::visit(
+        [](const auto& particle) { return particle.get_bounding_radius(); },
+        geometry_);
+}
+
+ParticleShape SelectableParticle::shape() const
+{
+    return std::holds_alternative<EllipseParticle>(geometry_)
+        ? ParticleShape::EP : ParticleShape::SRP;
+}
+
+const SelectableParticle::Storage& SelectableParticle::storage() const
+{
+    return geometry_;
+}

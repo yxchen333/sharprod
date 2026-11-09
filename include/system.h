@@ -18,23 +18,24 @@ public:
     enum class BoundaryMode
     {
         CLOSED,
+        CIRCULAR,
         PERIODIC
     };
 
-    // Change only this alias to switch the simulated particle model.
-    //using ParticleType = SharpRodParticle;
-    using ParticleType = EllipseParticle;
+    using ParticleType = SelectableParticle;
 
     System();
     explicit System(const std::map<std::string, std::string>& config);
     ~System();
 
     void set_config_random();
+    void load_last_structure(const std::string& filename);
     void cell_list_on();
 
     void mc_npt(double pressure, int sweeps);
     void mc_npt_annealing(double pressure_end,
-        double packing_fraction_end, int sweeps_per_stage);
+        double packing_fraction_end, int sweeps_per_stage,
+        double pressure_start = 0.0);
 
     bool overlap_unit_check(int pid) const;
     bool overlap_sys_check() const;
@@ -59,6 +60,7 @@ private:
 
     bool overlap_unit_cell(int pid) const;
     bool overlap_sys_cell() const;
+    bool overlaps_boundary(const ParticleType& particle) const;
 
     bool update_cell(int pid);
     bool rebuild_cell_list();
@@ -73,6 +75,9 @@ private:
     std::vector<ParticleType> particles;
 
     double aspect_ratio = 1.0;
+    ParticleShape particle_shape = ParticleShape::EP;
+    double axial_slide_probability = 0.0;
+    double pressure_log_step = 0.1;
     double box_length = 0.0;
     double P = 0.0;
     double beta = 1.0;
@@ -80,6 +85,7 @@ private:
     double packing_fraction = 0.0;
 
     BoundaryMode boundary_mode = BoundaryMode::PERIODIC;
+    double circle_radius = 0.0;
 
     int cell_number = 0;
     double cell_width = 0.0;

@@ -1,5 +1,6 @@
 #include "system.h"
 
+#include "circular_boundary.h"
 #include "hard_overlap.h"
 #include "mc_engine.h"
 #include "random.h"
@@ -8,6 +9,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 
 namespace
@@ -44,69 +46,283 @@ System::System(const std::map<std::string, std::string>& config)
     if (aspect_ratio < 1.0) throw std::runtime_error("aspect_ratio must be at least 1.");
 
     const auto boundary = config.find("boundary_mode");
-    if (boundary == config.end() || boundary->second == "periodic")
+    if (boundary == config.end() || boundary->second == "1"
+        || boundary->second == "periodic")
+    {
         boundary_mode = BoundaryMode::PERIODIC;
+    }
+    else if (boundary->second == "2" || boundary->second == "circular"
+        || boundary->second == "circle")
+    {
+        boundary_mode = BoundaryMode::CIRCULAR;
+    }
     else if (boundary->second == "closed")
+    {
         boundary_mode = BoundaryMode::CLOSED;
+    }
     else
-        throw std::runtime_error("boundary_mode must be periodic or closed.");
+    {
+        throw std::runtime_error(
+            "boundary_mode must be 1 (bulk periodic) or 2 (circular confinement).");
+    }
 
+    const auto shape_config = config.find("particle_shape");
+    if (shape_config == config.end() || shape_config->second == "EP"
+        || shape_config->second == "ellipse")
+    {
+        particle_shape = ParticleShape::EP;
+    }
+    else if (shape_config->second == "SRP"
+        || shape_config->second == "sharp_rod")
+    {
+        particle_shape = ParticleShape::SRP;
+    }
+    else
+    {
+        throw std::runtime_error("particle_shape must be EP or SRP.");
+    }
+
+    const auto slide = config.find("axial_slide_probability");
+    if (slide != config.end())
+        axial_slide_probability = std::stod(slide->second);
+    if (!std::isfinite(axial_slide_probability)
+        || axial_slide_probability < 0.0
+        || axial_slide_probability > 1.0)
+        throw std::runtime_error(
+            "axial_slide_probability must be between 0 and 1.");
+
+    const auto pressure_step = config.find("pressure_log_step");
+    if (pressure_step != config.end())
+        pressure_log_step = std::stod(pressure_step->second);
+    if (!std::isfinite(pressure_log_step) || pressure_log_step <= 0.0)
+        throw std::runtime_error("pressure_log_step must be positive.");
+
+    double initial_packing_fraction = 0.3;
+    const auto initial_fraction = config.find("initial_packing_fraction");
+    if (initial_fraction != config.end())
+        initial_packing_fraction = std::stod(initial_fraction->second);
+    if (!std::isfinite(initial_packing_fraction)
+        || initial_packing_fraction <= 0.0
+        || initial_packing_fraction >= 1.0)
+    {
+        throw std::runtime_error(
+            "initial_packing_fraction must be between 0 and 1.");
+    }
     const double initial_length = 1.0;
     const double initial_width = 1.0 / aspect_ratio;
-    particles.assign(N, ParticleType(vec(), 0.0, initial_length, initial_width));
+    particles.assign(N, ParticleType(vec(), 0.0, initial_length,
+        initial_width, particle_shape));
 
-    const double initial_packing_fraction = 0.3;
-    box_length = std::sqrt(N * particles.front().get_area()
-        / initial_packing_fraction);
-    V = box_length * box_length;
+    const double total_particle_area =
+        N * particles.front().get_area();
+    if (boundary_mode == BoundaryMode::CIRCULAR)
+    {
+        const double circle_area =
+            total_particle_area / initial_packing_fraction;
+        circle_radius = std::sqrt(circle_area / constants::pi);
+        if (circle_radius <= particles.front().get_bounding_radius())
+            throw std::runtime_error(
+                "Circle is too small for the selected particle shape.");
+
+        box_length = 2.0 * circle_radius;
+        V = circle_area;
+    }
+    else
+    {
+        box_length = std::sqrt(total_particle_area
+            / initial_packing_fraction);
+        V = box_length * box_length;
+    }
     packing_fraction = initial_packing_fraction;
 
-    // At eta <= 1 the longest particle is sqrt(1/0.3) < 2. A periodic
-    // reference box shorter than 2 could therefore overlap its own image.
-    if (boundary_mode == BoundaryMode::PERIODIC && box_length <= 2.0)
+    // Keep periodic images farther apart than the largest particle size
+    // reachable before the configured packing fraction reaches 1.
+    const double maximum_particle_length =
+        particles.front().get_length() / std::sqrt(initial_packing_fraction);
+    if (boundary_mode == BoundaryMode::PERIODIC
+        && box_length <= maximum_particle_length)
     {
         throw std::runtime_error(
             "Periodic box is too small for the maximum allowed particle length.");
     }
 }
-
 System::~System() = default;
 
 void System::set_config_random()
 {
-    // Initial particle-particle overlaps are intentionally allowed. At the
-    // initial packing fraction 0.3, the following NVT stage can disperse the
-    // random configuration before pressure annealing begins.
-    double available_length = box_length;
-    double coordinate_min = -0.5 * box_length;
-    if (boundary_mode == BoundaryMode::CLOSED)
+    // Initial particle-particle overlaps are intentionally allowed. The first
+    // NVT stage can disperse the random configuration.
+    if (boundary_mode == BoundaryMode::CIRCULAR)
     {
-        // Avoid trapping a particle across a hard wall. The half-length is a
-        // safe orientation-independent wall margin for both particle models.
-        const double margin = particles.front().get_bounding_radius();
-        available_length -= 2.0 * margin;
-        coordinate_min += margin;
-        if (available_length <= 0.0)
-            throw std::runtime_error("Closed box is too small for one particle.");
-    }
+        const double available_radius =
+            circle_radius - particles.front().get_bounding_radius();
+        if (available_radius <= 0.0)
+            throw std::runtime_error(
+                "Circular container is too small for one particle.");
 
-    for (int pid = 0; pid < N; ++pid)
+        for (int pid = 0; pid < N; ++pid)
+        {
+            const double radius = available_radius * std::sqrt(dis(gen));
+            const double angle = 2.0 * constants::pi * dis(gen);
+            const vec center(radius * std::cos(angle),
+                radius * std::sin(angle));
+            particles[pid].translate(center);
+            particles[pid].rotate(2.0 * constants::pi * dis(gen));
+        }
+    }
+    else
     {
-        const vec center(
-            coordinate_min + available_length * dis(gen),
-            coordinate_min + available_length * dis(gen));
-        particles[pid].translate(center);
-        particles[pid].rotate(2.0 * constants::pi * dis(gen));
+        double available_length = box_length;
+        double coordinate_min = -0.5 * box_length;
+        if (boundary_mode == BoundaryMode::CLOSED)
+        {
+            const double margin = particles.front().get_bounding_radius();
+            available_length -= 2.0 * margin;
+            coordinate_min += margin;
+            if (available_length <= 0.0)
+                throw std::runtime_error(
+                    "Closed box is too small for one particle.");
+        }
+
+        for (int pid = 0; pid < N; ++pid)
+        {
+            const vec center(
+                coordinate_min + available_length * dis(gen),
+                coordinate_min + available_length * dis(gen));
+            particles[pid].translate(center);
+            particles[pid].rotate(2.0 * constants::pi * dis(gen));
+        }
     }
 
     cell_list_on();
 }
 
+void System::load_last_structure(const std::string& filename)
+{
+    std::ifstream dump(filename);
+    if (!dump) throw std::runtime_error("Cannot open restart dump: " + filename);
+
+    const auto read_required = [&dump]()
+    {
+        std::string line;
+        if (!std::getline(dump, line))
+            throw std::runtime_error("Incomplete restart dump.");
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        return line;
+    };
+
+    struct SavedParticle
+    {
+        double x = 0.0;
+        double y = 0.0;
+        double theta = 0.0;
+        double length = 0.0;
+        bool valid = false;
+    };
+    std::vector<SavedParticle> last_frame;
+    std::string last_step;
+    double last_xlo = 0.0, last_xhi = 0.0;
+    double last_ylo = 0.0, last_yhi = 0.0;
+    const int expected_type = (particle_shape == ParticleShape::EP) ? 1 : 2;
+    std::string line;
+    while (std::getline(dump, line))
+    {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        if (line != "ITEM: TIMESTEP")
+            throw std::runtime_error("Unexpected restart dump format.");
+        const std::string step = read_required();
+        if (read_required() != "ITEM: NUMBER OF ATOMS"
+            || std::stoi(read_required()) != N)
+            throw std::runtime_error("Restart particle count differs from config.");
+        if (read_required().rfind("ITEM: BOX BOUNDS", 0) != 0)
+            throw std::runtime_error("Missing restart box bounds.");
+
+        double xlo, xhi, ylo, yhi;
+        std::istringstream xbounds(read_required());
+        std::istringstream ybounds(read_required());
+        if (!(xbounds >> xlo >> xhi) || !(ybounds >> ylo >> yhi))
+            throw std::runtime_error("Invalid restart box bounds.");
+        read_required(); // z bounds; the simulation is two-dimensional.
+        if (read_required() !=
+            "ITEM: ATOMS id type x y z theta radius quati quatj quatk quatw valid")
+            throw std::runtime_error("Unexpected restart atom columns.");
+
+        std::vector<SavedParticle> frame(N);
+        std::vector<bool> seen(N, false);
+        for (int index = 0; index < N; ++index)
+        {
+            std::istringstream row(read_required());
+            int id, type, valid;
+            double x, y, z, theta, length, qi, qj, qk, qw;
+            if (!(row >> id >> type >> x >> y >> z >> theta >> length
+                >> qi >> qj >> qk >> qw >> valid)
+                || id < 0 || id >= N || seen[id] || type != expected_type
+                || !std::isfinite(x) || !std::isfinite(y)
+                || !std::isfinite(theta) || !std::isfinite(length)
+                || length <= 0.0)
+                throw std::runtime_error("Invalid particle in restart dump.");
+            seen[id] = true;
+            frame[id] = {x, y, theta, length, valid == 1};
+        }
+        last_frame = std::move(frame);
+        last_step = step;
+        last_xlo = xlo;
+        last_xhi = xhi;
+        last_ylo = ylo;
+        last_yhi = yhi;
+    }
+    if (last_frame.empty())
+        throw std::runtime_error("Restart dump contains no complete frame.");
+
+    const double half_box = 0.5 * box_length;
+    const double bounds_tolerance = 1.0e-4 * box_length;
+    if (std::abs(last_xlo + half_box) > bounds_tolerance
+        || std::abs(last_xhi - half_box) > bounds_tolerance
+        || std::abs(last_ylo + half_box) > bounds_tolerance
+        || std::abs(last_yhi - half_box) > bounds_tolerance)
+        throw std::runtime_error("Restart box differs from config.");
+
+    const double saved_length = last_frame.front().length;
+    for (int pid = 0; pid < N; ++pid)
+    {
+        const SavedParticle& saved = last_frame[pid];
+        if (!saved.valid)
+            throw std::runtime_error("Last restart frame has invalid particles.");
+        if (std::abs(saved.length - saved_length) > 1.0e-5 * saved_length)
+            throw std::runtime_error("Restart requires identical particle sizes.");
+        particles[pid].translate(vec(saved.x, saved.y));
+        particles[pid].rotate(saved.theta);
+        particles[pid].scale_size(saved.length);
+    }
+    update_packing_fraction();
+    cell_list_on();
+
+    // Old dumps have rounded coordinates. Remove only rounding-level contacts.
+    int rounding_retries = 0;
+    while (rounding_retries < 10 && overlap_sys_check())
+    {
+        scale_particle_sizes(0.99999);
+        update_packing_fraction();
+        ++rounding_retries;
+    }
+    if (overlap_sys_check())
+        throw std::runtime_error("Restart frame contains particle overlaps.");
+
+    const double length = particles.front().get_length();
+    V /= length * length;
+    std::cout << "Resumed timestep " << last_step
+        << ", packing fraction = " << packing_fraction << "\n";
+}
+
 void System::cell_list_on()
 {
-    // Keep an equal tiling of the fixed reference box. floor() makes the
-    // actual cell width at least 2 rather than leaving a narrow final cell.
-    cell_number = std::max(1, static_cast<int>(std::floor(box_length / 2.0)));
+    // Particle area and the effective NPT area scale together. This is the
+    // largest particle length reachable before packing_fraction reaches 1.
+    const double maximum_particle_length =
+        particles.front().get_length() / std::sqrt(packing_fraction);
+    cell_number = std::max(1, static_cast<int>(
+        std::floor(box_length / maximum_particle_length)));
 
     cell_width = box_length / cell_number;
     rebuild_cell_list();
@@ -204,10 +420,19 @@ int System::collect_neighbor_cells(int cx, int cy,
     return count;
 }
 
+bool System::overlaps_boundary(const ParticleType& particle) const
+{
+    if (boundary_mode == BoundaryMode::CLOSED)
+        return hard_overlap::boundary_overlap(particle, box_length);
+    if (boundary_mode == BoundaryMode::CIRCULAR)
+        return circular_boundary::boundary_overlap(
+            particle, vec(), circle_radius);
+    return false;
+}
+
 bool System::overlap_unit_cell(int pid) const
 {
-    if (boundary_mode == BoundaryMode::CLOSED
-        && hard_overlap::boundary_overlap(particles[pid], box_length))
+    if (overlaps_boundary(particles[pid]))
     {
         return true;
     }
@@ -240,8 +465,7 @@ bool System::overlap_sys_cell() const
 {
     for (int pid = 0; pid < N; ++pid)
     {
-        if (boundary_mode == BoundaryMode::CLOSED
-            && hard_overlap::boundary_overlap(particles[pid], box_length))
+        if (overlaps_boundary(particles[pid]))
         {
             return true;
         }
@@ -320,8 +544,10 @@ int System::choose_particle() const
 
 void System::update_packing_fraction()
 {
-    packing_fraction = N * particles.front().get_area()
-        / (box_length * box_length);
+    const double reference_area = (boundary_mode == BoundaryMode::CIRCULAR)
+        ? constants::pi * circle_radius * circle_radius
+        : box_length * box_length;
+    packing_fraction = N * particles.front().get_area() / reference_area;
 }
 
 void System::mc_npt(double pressure, int sweeps)
@@ -331,32 +557,41 @@ void System::mc_npt(double pressure, int sweeps)
 }
 
 void System::mc_npt_annealing(double pressure_end,
-    double packing_fraction_end, int sweeps_per_stage)
+    double packing_fraction_end, int sweeps_per_stage,
+    double pressure_start)
 {
-    if (pressure_end <= 0.0)
+    if (!std::isfinite(pressure_end) || pressure_end <= 0.0)
         throw std::runtime_error("pressure_end must be positive.");
+    if (!std::isfinite(pressure_start) || pressure_start < 0.0)
+        throw std::runtime_error("pressure_start must be nonnegative.");
     if (packing_fraction_end <= 0.0 || packing_fraction_end >= 1.0)
         throw std::runtime_error(
             "packing_fraction_end must be between 0 and 1.");
     if (sweeps_per_stage <= 0)
         throw std::runtime_error("mc_sweeps must be positive.");
 
-    double ln_pressure = 0.5;
-    P = std::exp(ln_pressure);
+    P = (pressure_start == 0.0)
+        ? std::min(std::exp(0.5), pressure_end) : pressure_start;
+    if (P > pressure_end)
+        throw std::runtime_error("pressure_start exceeds pressure_end.");
+    double ln_pressure = std::log(P);
     std::ofstream structure_dump("structure.dump");
+    std::ofstream final_dump("final.dump");
     std::ofstream pressure_dump("P_out.dump");
     std::ofstream pressure_packing("p-pkf.dump");
-    if (!structure_dump || !pressure_dump || !pressure_packing)
+    if (!structure_dump || !final_dump || !pressure_dump || !pressure_packing)
         throw std::runtime_error("Could not open simulation output files.");
 
     int structure_step = 0;
     int pressure_step = 0;
+    double last_recorded_pressure = -1.0;
+    double last_recorded_fraction = -1.0;
     mc_engine->run_nvt(sweeps_per_stage);
 
     double packing_checkpoint = std::min(
         packing_fraction + 0.01, packing_fraction_end);
 
-    while (packing_fraction < packing_fraction_end && P <= pressure_end)
+    while (packing_fraction < packing_fraction_end)
     {
         const bool completed = mc_engine->run_npt(
             sweeps_per_stage, packing_checkpoint);
@@ -364,22 +599,35 @@ void System::mc_npt_annealing(double pressure_end,
         {
             mc_engine->run_nvt(sweeps_per_stage);
             pressure_packing << P << " " << packing_fraction << "\n";
+            last_recorded_pressure = P;
+            last_recorded_fraction = packing_fraction;
             output(structure_dump, structure_step++);
             packing_checkpoint = std::min(
                 packing_checkpoint + 0.01, packing_fraction_end);
         }
         else
         {
+            const auto stats = mc_engine->take_area_stats();
             std::cout << "Packing fraction = " << packing_fraction
-                << ", P = " << P << "\n";
+                << ", P = " << P
+                << ", area accepted = " << stats.accepted
+                << "/" << stats.attempted
+                << ", compression accepted = " << stats.compression_accepted
+                << "/" << stats.compression_attempted
+                << ", area step = " << stats.step << "\n";
 
             // Save the equilibrated state whenever the next pressure level
             // is about to be applied. P_out.dump is a LAMMPS snapshot file.
             output(pressure_dump, pressure_step++);
-            ln_pressure += 0.1;
-            P = std::exp(ln_pressure);
+            if (P >= pressure_end) break;
+            ln_pressure += pressure_log_step;
+            P = std::min(std::exp(ln_pressure), pressure_end);
         }
     }
+
+    if (P != last_recorded_pressure
+        || packing_fraction != last_recorded_fraction)
+        pressure_packing << P << " " << packing_fraction << "\n";
 
     if (packing_fraction >= packing_fraction_end)
     {
@@ -393,6 +641,7 @@ void System::mc_npt_annealing(double pressure_end,
             << ", packing fraction = " << packing_fraction << "\n";
     }
     output(structure_dump, structure_step);
+    output(final_dump, structure_step);
 }
 
 void System::output(std::ofstream& structure, int time_step) const
@@ -410,7 +659,8 @@ void System::output(std::ofstream& structure, int time_step) const
     {
         const ParticleType& particle = particles[pid];
         const double half_theta = 0.5 * particle.get_theta();
-        structure << pid << " 1 " << particle.get_center().x << " "
+        const int type = particle.shape() == ParticleShape::EP ? 1 : 2;
+        structure << pid << " " << type << " " << particle.get_center().x << " "
             << particle.get_center().y << " 0 " << particle.get_theta() << " "
             << particle.get_length() << " 0 0 " << std::sin(half_theta) << " "
             << std::cos(half_theta) << " "

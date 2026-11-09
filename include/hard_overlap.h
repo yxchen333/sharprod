@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <type_traits>
 
 // Exact curved-particle geometry. Bounding circles are used only for early
 // rejection; the final decisions use the analytic ellipse contact function
@@ -319,5 +320,38 @@ inline bool boundary_overlap(const SharpRodParticle& particle, double box_length
     const vec& center = particle.get_center();
     return std::abs(center.x) + extent_x > half_box
         || std::abs(center.y) + extent_y > half_box;
+}
+
+inline bool overlap(const SelectableParticle& a, const SelectableParticle& b)
+{
+    return std::visit([](const auto& first, const auto& second)
+    {
+        using First = std::decay_t<decltype(first)>;
+        using Second = std::decay_t<decltype(second)>;
+        if constexpr (std::is_same_v<First, Second>)
+            return hard_overlap::overlap(first, second);
+        else
+            return true;
+    }, a.storage(), b.storage());
+}
+
+inline bool overlap_periodic(const SelectableParticle& a,
+    const SelectableParticle& b, double box_length)
+{
+    SelectableParticle image = b;
+    vec delta = b.get_center() - a.get_center();
+    delta.x -= std::round(delta.x / box_length) * box_length;
+    delta.y -= std::round(delta.y / box_length) * box_length;
+    image.translate(a.get_center() + delta);
+    return hard_overlap::overlap(a, image);
+}
+
+inline bool boundary_overlap(const SelectableParticle& particle,
+    double box_length)
+{
+    return std::visit([box_length](const auto& concrete)
+    {
+        return hard_overlap::boundary_overlap(concrete, box_length);
+    }, particle.storage());
 }
 }

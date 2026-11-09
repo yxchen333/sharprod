@@ -1,9 +1,21 @@
-# Two-dimensional hard sharp-rod NPT simulation
-N = 200
+# Two-dimensional particle simulation
+N = 100
 aspect_ratio = 25.0
 
-boundary_mode = periodic
+# EP = EllipseParticle; SRP = SharpRodParticle
+particle_shape = EP
+
+# 1 = bulk periodic boundaries; 2 = circular confinement
+boundary_mode = 2
+# 2D area fraction: R is calculated from N, particle shape, and this value
+initial_packing_fraction = 0.01
 
 packing_fraction_end = 0.80
-pressure_end = 500.0
-mc_sweeps = 1000
+
+pressure_end = 1000000.0
+pressure_log_step = 0.05
+mc_sweeps = 2000
+
+
+
+

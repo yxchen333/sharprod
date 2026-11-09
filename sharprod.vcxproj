@@ -118,6 +118,8 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
+      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)input;$(ProjectDir)src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -125,6 +127,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="include\circular_boundary.h" />
     <ClInclude Include="include\hard_overlap.h" />
     <ClInclude Include="include\mc_engine.h" />
     <ClInclude Include="include\particle.h" />
@@ -137,6 +140,7 @@
     <ClCompile Include="src\mc_engine.cpp" />
     <ClCompile Include="src\particle.cpp" />
     <ClCompile Include="src\random.cpp" />
+    <ClCompile Include="src\circular_boundary.cpp" />
     <ClCompile Include="src\system.cpp" />
   </ItemGroup>
   <ItemGroup>
