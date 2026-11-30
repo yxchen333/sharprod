@@ -1,6 +1,8 @@
 #include "system.h"
 
 #include "circular_boundary.h"
+#include "hexagonal_boundary.h"
+#include "square_boundary.h"
 #include "hard_overlap.h"
 #include "mc_engine.h"
 #include "random.h"
@@ -56,14 +58,20 @@ System::System(const std::map<std::string, std::string>& config)
     {
         boundary_mode = BoundaryMode::CIRCULAR;
     }
-    else if (boundary->second == "closed")
+    else if (boundary->second == "3" || boundary->second == "square"
+        || boundary->second == "closed")
     {
-        boundary_mode = BoundaryMode::CLOSED;
+        boundary_mode = BoundaryMode::SQUARE;
+    }
+    else if (boundary->second == "4" || boundary->second == "hexagon"
+        || boundary->second == "hexagonal" || boundary->second == "hex")
+    {
+        boundary_mode = BoundaryMode::HEXAGONAL;
     }
     else
     {
         throw std::runtime_error(
-            "boundary_mode must be 1 (bulk periodic) or 2 (circular confinement).");
+            "boundary_mode must be 1 (periodic), 2 (circular), 3 (square), or 4 (hexagonal confinement).");
     }
 
     const auto shape_config = config.find("particle_shape");
@@ -127,6 +135,24 @@ System::System(const std::map<std::string, std::string>& config)
         box_length = 2.0 * circle_radius;
         V = circle_area;
     }
+    else if (boundary_mode == BoundaryMode::HEXAGONAL)
+    {
+        const double hexagon_area =
+            total_particle_area / initial_packing_fraction;
+        hexagon_apothem = std::sqrt(hexagon_area
+            / (2.0 * std::sqrt(3.0)));
+        const double circumradius =
+            hexagonal_boundary::circumradius_from_apothem(hexagon_apothem);
+        box_length = 2.0 * circumradius;
+        V = hexagonal_boundary::area_from_apothem(hexagon_apothem);
+    }
+    else if (boundary_mode == BoundaryMode::SQUARE)
+    {
+        const double square_area =
+            total_particle_area / initial_packing_fraction;
+        box_length = square_boundary::side_from_area(square_area);
+        V = square_boundary::area_from_side(box_length);
+    }
     else
     {
         box_length = std::sqrt(total_particle_area
@@ -170,25 +196,59 @@ void System::set_config_random()
             particles[pid].rotate(2.0 * constants::pi * dis(gen));
         }
     }
-    else
+    else if (boundary_mode == BoundaryMode::HEXAGONAL)
     {
-        double available_length = box_length;
-        double coordinate_min = -0.5 * box_length;
-        if (boundary_mode == BoundaryMode::CLOSED)
+        const double margin = particles.front().get_bounding_radius();
+        const double available_apothem = hexagon_apothem - margin;
+        if (available_apothem <= 0.0)
+            throw std::runtime_error(
+                "Hexagonal container is too small for one particle.");
+
+        const double x_extent =
+            hexagonal_boundary::circumradius_from_apothem(
+                available_apothem);
+        for (int pid = 0; pid < N; ++pid)
         {
-            const double margin = particles.front().get_bounding_radius();
-            available_length -= 2.0 * margin;
-            coordinate_min += margin;
-            if (available_length <= 0.0)
-                throw std::runtime_error(
-                    "Closed box is too small for one particle.");
+            vec center;
+            do
+            {
+                center = vec(
+                    (2.0 * dis(gen) - 1.0) * x_extent,
+                    (2.0 * dis(gen) - 1.0) * available_apothem);
+            } while (!hexagonal_boundary::center_inside(
+                center, vec(), available_apothem));
+
+            particles[pid].translate(center);
+            particles[pid].rotate(2.0 * constants::pi * dis(gen));
         }
+    }
+    else if (boundary_mode == BoundaryMode::SQUARE)
+    {
+        const double margin = particles.front().get_bounding_radius();
+        if (box_length <= 2.0 * margin)
+            throw std::runtime_error(
+                "Square box is too small for one particle.");
 
         for (int pid = 0; pid < N; ++pid)
         {
-            const vec center(
-                coordinate_min + available_length * dis(gen),
-                coordinate_min + available_length * dis(gen));
+            vec center;
+            do
+            {
+                center = vec((dis(gen) - 0.5) * box_length,
+                    (dis(gen) - 0.5) * box_length);
+            } while (!square_boundary::center_inside(
+                center, vec(), box_length, margin));
+
+            particles[pid].translate(center);
+            particles[pid].rotate(2.0 * constants::pi * dis(gen));
+        }
+    }
+    else
+    {
+        for (int pid = 0; pid < N; ++pid)
+        {
+            const vec center((dis(gen) - 0.5) * box_length,
+                (dis(gen) - 0.5) * box_length);
             particles[pid].translate(center);
             particles[pid].rotate(2.0 * constants::pi * dis(gen));
         }
@@ -422,11 +482,14 @@ int System::collect_neighbor_cells(int cx, int cy,
 
 bool System::overlaps_boundary(const ParticleType& particle) const
 {
-    if (boundary_mode == BoundaryMode::CLOSED)
-        return hard_overlap::boundary_overlap(particle, box_length);
+    if (boundary_mode == BoundaryMode::SQUARE)
+        return square_boundary::boundary_overlap(particle, vec(), box_length);
     if (boundary_mode == BoundaryMode::CIRCULAR)
         return circular_boundary::boundary_overlap(
             particle, vec(), circle_radius);
+    if (boundary_mode == BoundaryMode::HEXAGONAL)
+        return hexagonal_boundary::boundary_overlap(
+            particle, vec(), hexagon_apothem);
     return false;
 }
 
@@ -544,9 +607,14 @@ int System::choose_particle() const
 
 void System::update_packing_fraction()
 {
-    const double reference_area = (boundary_mode == BoundaryMode::CIRCULAR)
-        ? constants::pi * circle_radius * circle_radius
-        : box_length * box_length;
+    double reference_area = box_length * box_length;
+    if (boundary_mode == BoundaryMode::CIRCULAR)
+        reference_area = constants::pi * circle_radius * circle_radius;
+    else if (boundary_mode == BoundaryMode::HEXAGONAL)
+        reference_area = hexagonal_boundary::area_from_apothem(
+            hexagon_apothem);
+    else if (boundary_mode == BoundaryMode::SQUARE)
+        reference_area = square_boundary::area_from_side(box_length);
     packing_fraction = N * particles.front().get_area() / reference_area;
 }
 
@@ -557,8 +625,8 @@ void System::mc_npt(double pressure, int sweeps)
 }
 
 void System::mc_npt_annealing(double pressure_end,
-    double packing_fraction_end, int sweeps_per_stage,
-    double pressure_start)
+    double packing_fraction_end, int npt_sweeps,
+    int nvt_sweeps, double pressure_start)
 {
     if (!std::isfinite(pressure_end) || pressure_end <= 0.0)
         throw std::runtime_error("pressure_end must be positive.");
@@ -567,8 +635,10 @@ void System::mc_npt_annealing(double pressure_end,
     if (packing_fraction_end <= 0.0 || packing_fraction_end >= 1.0)
         throw std::runtime_error(
             "packing_fraction_end must be between 0 and 1.");
-    if (sweeps_per_stage <= 0)
-        throw std::runtime_error("mc_sweeps must be positive.");
+    if (npt_sweeps <= 0)
+        throw std::runtime_error("mc_sweeps_npt must be positive.");
+    if (nvt_sweeps <= 0)
+        throw std::runtime_error("mc_sweeps_nvt must be positive.");
 
     P = (pressure_start == 0.0)
         ? std::min(std::exp(0.5), pressure_end) : pressure_start;
@@ -586,7 +656,7 @@ void System::mc_npt_annealing(double pressure_end,
     int pressure_step = 0;
     double last_recorded_pressure = -1.0;
     double last_recorded_fraction = -1.0;
-    mc_engine->run_nvt(sweeps_per_stage);
+    mc_engine->run_nvt(nvt_sweeps);
 
     double packing_checkpoint = std::min(
         packing_fraction + 0.01, packing_fraction_end);
@@ -594,10 +664,10 @@ void System::mc_npt_annealing(double pressure_end,
     while (packing_fraction < packing_fraction_end)
     {
         const bool completed = mc_engine->run_npt(
-            sweeps_per_stage, packing_checkpoint);
+            npt_sweeps, packing_checkpoint);
         if (!completed)
         {
-            mc_engine->run_nvt(sweeps_per_stage);
+            mc_engine->run_nvt(nvt_sweeps);
             pressure_packing << P << " " << packing_fraction << "\n";
             last_recorded_pressure = P;
             last_recorded_fraction = packing_fraction;
@@ -609,12 +679,7 @@ void System::mc_npt_annealing(double pressure_end,
         {
             const auto stats = mc_engine->take_area_stats();
             std::cout << "Packing fraction = " << packing_fraction
-                << ", P = " << P
-                << ", area accepted = " << stats.accepted
-                << "/" << stats.attempted
-                << ", compression accepted = " << stats.compression_accepted
-                << "/" << stats.compression_attempted
-                << ", area step = " << stats.step << "\n";
+                << ", P = " << P << "\n";
 
             // Save the equilibrated state whenever the next pressure level
             // is about to be applied. P_out.dump is a LAMMPS snapshot file.

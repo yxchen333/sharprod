@@ -136,30 +136,7 @@ inline int circle_intersections(const vec& c0, double r0, const vec& c1,
     return 2;
 }
 
-inline double lens_support_local(const SharpRodParticle& particle,
-    const vec& direction_world)
-{
-    const vec direction = direction_world.rotated(-particle.get_theta()).normalized();
-    const double a = particle.get_length() / 2.0;
-    const double radius = particle.get_circle_radius();
-    const double offset = particle.get_circle_offset();
-    const double tolerance = relative_tolerance * radius * radius;
 
-    double support = std::max(direction.dot(vec(a, 0.0)),
-        direction.dot(vec(-a, 0.0)));
-    const std::array<vec, 2> circle_centers = {
-        vec(0.0, offset), vec(0.0, -offset)
-    };
-    for (const vec& circle_center : circle_centers)
-    {
-        const vec candidate = circle_center + direction * radius;
-        if (point_in_lens_local(candidate, radius, offset, tolerance))
-        {
-            support = std::max(support, direction.dot(candidate));
-        }
-    }
-    return support;
-}
 }
 
 inline bool overlap(const EllipseParticle& a, const EllipseParticle& b)
@@ -298,29 +275,6 @@ inline bool overlap_periodic(const SharpRodParticle& a,
     return overlap(a, image);
 }
 
-inline bool boundary_overlap(const EllipseParticle& particle, double box_length)
-{
-    const double a = particle.get_length() / 2.0;
-    const double b = particle.get_width() / 2.0;
-    const double c = std::cos(particle.get_theta());
-    const double s = std::sin(particle.get_theta());
-    const double extent_x = std::sqrt(a * a * c * c + b * b * s * s);
-    const double extent_y = std::sqrt(a * a * s * s + b * b * c * c);
-    const double half_box = box_length / 2.0;
-    const vec& center = particle.get_center();
-    return std::abs(center.x) + extent_x > half_box
-        || std::abs(center.y) + extent_y > half_box;
-}
-
-inline bool boundary_overlap(const SharpRodParticle& particle, double box_length)
-{
-    const double extent_x = detail::lens_support_local(particle, vec(1.0, 0.0));
-    const double extent_y = detail::lens_support_local(particle, vec(0.0, 1.0));
-    const double half_box = box_length / 2.0;
-    const vec& center = particle.get_center();
-    return std::abs(center.x) + extent_x > half_box
-        || std::abs(center.y) + extent_y > half_box;
-}
 
 inline bool overlap(const SelectableParticle& a, const SelectableParticle& b)
 {
@@ -346,12 +300,5 @@ inline bool overlap_periodic(const SelectableParticle& a,
     return hard_overlap::overlap(a, image);
 }
 
-inline bool boundary_overlap(const SelectableParticle& particle,
-    double box_length)
-{
-    return std::visit([box_length](const auto& concrete)
-    {
-        return hard_overlap::boundary_overlap(concrete, box_length);
-    }, particle.storage());
-}
+
 }

@@ -129,9 +129,11 @@
   <ItemGroup>
     <ClInclude Include="include\circular_boundary.h" />
     <ClInclude Include="include\hard_overlap.h" />
+    <ClInclude Include="include\hexagonal_boundary.h" />
     <ClInclude Include="include\mc_engine.h" />
     <ClInclude Include="include\particle.h" />
     <ClInclude Include="include\random.h" />
+    <ClInclude Include="include\square_boundary.h" />
     <ClInclude Include="include\system.h" />
     <ClInclude Include="include\vec.h" />
   </ItemGroup>
@@ -141,6 +143,8 @@
     <ClCompile Include="src\particle.cpp" />
     <ClCompile Include="src\random.cpp" />
     <ClCompile Include="src\circular_boundary.cpp" />
+    <ClCompile Include="src\hexagonal_boundary.cpp" />
+    <ClCompile Include="src\square_boundary.cpp" />
     <ClCompile Include="src\system.cpp" />
   </ItemGroup>
   <ItemGroup>

@@ -1,21 +1,28 @@
 # Two-dimensional particle simulation
-N = 100
-aspect_ratio = 25.0
+# N = auto computes N from packing_fraction_end and the confined shape
+N = auto
+aspect_ratio = 30.0
 
 # EP = EllipseParticle; SRP = SharpRodParticle
 particle_shape = EP
 
-# 1 = bulk periodic boundaries; 2 = circular confinement
+# 1 = bulk periodic; 2 = circular; 3 = square; 4 = hexagonal confinement
 boundary_mode = 2
-# 2D area fraction: R is calculated from N, particle shape, and this value
-initial_packing_fraction = 0.01
+# Center-to-boundary distances at target packing fraction, in rod lengths.
+# Mode 2 uses the circle radius; mode 3 uses the square half-side;
+# mode 4 uses the regular hexagon apothem.
+circle_radius_to_rod_length = 1.5
+square_half_side_to_rod_length = 1.0
+hexagon_apothem_to_rod_length = 3.4641016151377544
+# Initial area fraction; determines the reference box size for NPT compression
+initial_packing_fraction = 0.10
 
 packing_fraction_end = 0.80
 
-pressure_end = 1000000.0
+pressure_end = 10000.0
 pressure_log_step = 0.05
-mc_sweeps = 2000
+mc_sweeps = 20000
 
-
-
-
+output_run = test2
+mc_sweeps_npt = 20000
+mc_sweeps_nvt = 20000

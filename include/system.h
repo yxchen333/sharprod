@@ -17,9 +17,10 @@ class System
 public:
     enum class BoundaryMode
     {
-        CLOSED,
+        SQUARE,
         CIRCULAR,
-        PERIODIC
+        PERIODIC,
+        HEXAGONAL
     };
 
     using ParticleType = SelectableParticle;
@@ -34,8 +35,8 @@ public:
 
     void mc_npt(double pressure, int sweeps);
     void mc_npt_annealing(double pressure_end,
-        double packing_fraction_end, int sweeps_per_stage,
-        double pressure_start = 0.0);
+        double packing_fraction_end, int npt_sweeps,
+        int nvt_sweeps, double pressure_start = 0.0);
 
     bool overlap_unit_check(int pid) const;
     bool overlap_sys_check() const;
@@ -86,6 +87,7 @@ private:
 
     BoundaryMode boundary_mode = BoundaryMode::PERIODIC;
     double circle_radius = 0.0;
+    double hexagon_apothem = 0.0;
 
     int cell_number = 0;
     double cell_width = 0.0;
